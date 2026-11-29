@@ -2,11 +2,11 @@
 
 ImmobilienWert helps people exploring Berlin-area property compare locations, save scenarios, and understand an apartment estimate with its uncertainty and coverage.
 
-I founded and built the product, setting its scope and owning the React client, Express API, FastAPI inference, data pipelines, and deployment. This public repository shares architecture decisions and runnable contract samples; the application code and trained artifacts are private.
+I founded and built the product, setting its scope and owning the React client, Express API, FastAPI inference, data pipelines, and deployment. This public repository shares architecture decisions and runnable examples of the system’s safeguards.
 
-**Explore:** [Open Khoone](https://khoone.de/) · [Decisions and tradeoffs](#decisions-and-tradeoffs) · [Run the samples](#inspect-the-proof)
+[Open Khoone](https://khoone.de/) · [Decisions and tradeoffs](#decisions-and-tradeoffs) · [Run the samples](#inspect-the-proof)
 
-**Scope and evidence:** Berlin and roughly 10–15 km of the Brandenburg commuter belt. Supported Berlin apartments use a row-level model trained on synthetic rows anchored to official aggregate reports; houses and belt apartments use lower-confidence aggregate/factor routes. No achieved-sale validation set is available, so case-level market accuracy remains unmeasured.
+**Coverage includes Berlin and roughly 10–15 km of the Brandenburg commuter belt.** For supported Berlin apartments, the model learns from synthetic property rows anchored to official aggregate reports. Houses and belt apartments use lower-confidence routes based on aggregate data and valuation factors. The available evidence supports engineering and segment-level comparisons. Case-level market accuracy remains unmeasured.
 
 ## How the system answers a request
 
@@ -25,15 +25,15 @@ flowchart LR
     F --> M
 ```
 
-The API passes one authoritative valuation response to the client and report path; the client renders its price and confidence directly. [System architecture](docs/01-system-architecture.md) details request handling, replay, routing, and PDF issuance.
+The API passes the same valuation response to the client and the report generator. The client displays the price and confidence from that response. [System architecture](docs/01-system-architecture.md) details request handling, replay, routing, and PDF issuance.
 
 ## Decisions and tradeoffs
 
 - **Evidence before a headline.** A random-split score on synthetic rows could mislead a product decision. I assigned row roles before fitting and restricted the five fitting surfaces and final scoring by purpose. That requires explicit row access throughout the pipeline. See the [evidence design](docs/02-ml-evidence-and-safety.md) and runnable [row-access refusals](samples/row_access_guard/).
-- **Routes matched to evidence.** Supported Berlin apartments use the row-level model; houses and belt apartments use labelled, lower-confidence aggregate/factor routes. Maintaining several routes costs more, but coverage and warnings remain visible in each answer. See [route responsibilities](docs/01-system-architecture.md#core-layer-responsibilities).
+- **Routes matched to evidence.** The system maintains separate valuation routes so each can use the evidence available for its market. That adds maintenance work and lets each answer show which route it took, its coverage, and any warnings. See [route responsibilities](docs/01-system-architecture.md#core-layer-responsibilities).
 - **One feature contract.** Training and serving can disagree on aliases, missing booleans, and unknown categories. A shared normalization boundary preserves missing values and marks unseen categories as unknown. Some inputs therefore degrade explicitly. Try the [parity cases](samples/feature_contract/).
-- **Licence and privacy gates.** Commercial, attribution, and share-alike terms differ across geographic sources; a query may concern a third-party address. A load guard can refuse a source. Exact replay inputs expire after 30 days, while coarsened history has a 180-day retention path. Read the [data and privacy design](docs/03-data-licensing-gdpr.md) and [load-guard refusals](samples/licence_guard/).
-- **Small runtime, consistent screen.** Compact serving snapshots and a slim inference import path move work to build time. A single client input reducer drops stale lookups; multi-step journeys check the request against the rendered result. See [serving design](docs/01-system-architecture.md#architectural-decision-records) and [verification approach](docs/04-delivery-governance.md#frontend-verification-journeys-not-single-clicks).
+- **Licence and privacy gates.** A load guard checks each source’s commercial-use, attribution, and share-alike terms. A query may concern a third-party address, so exact replay inputs expire after 30 days. Coarsened history has a 180-day retention path. Read the [data and privacy design](docs/03-data-licensing-gdpr.md) and [load-guard refusals](samples/licence_guard/).
+- **Small runtime, consistent screen.** Compact serving snapshots and a slim inference import path move work to build time. A single client input reducer drops stale lookups. Multi-step tests compare the request the app sends with the valuation it displays. See [serving design](docs/01-system-architecture.md#architectural-decision-records) and [verification approach](docs/04-delivery-governance.md#frontend-verification-journeys-not-single-clicks).
 
 The [smooth spatial basis](docs/02-ml-evidence-and-safety.md#adr-05-replacing-discrete-neighbourhood-tree-splits-with-a-smooth-spatial-basis-experimental-candidate) remains an experimental candidate. Production integration awaits missing-input and multi-year coverage work.
 
