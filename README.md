@@ -1,71 +1,53 @@
-# ImmobilienWert — System Architecture & ML Governance Showcase
+# ImmobilienWert | Founder case study
 
-Architectural documentation, decision records, and runnable governance primitives from **ImmobilienWert**, a full-stack real-estate valuation platform focused on **Berlin and its 10–15 km Brandenburg commuter belt**.
+ImmobilienWert helps people exploring Berlin-area property compare locations, save scenarios, and understand an apartment estimate with its uncertainty and coverage.
 
-> **Scope & Honesty Note:** The production repository, trained model artifacts, and licensed/curated geospatial datasets remain private. This public repository contains only the architectural design, decision records, and three self-contained, runnable governance modules tested on tiny synthetic fixtures. Because Germany has no open individual achieved-sale register, the Berlin apartment model is trained on synthetic rows anchored to official aggregate market reports (`synthetic_silver` / `official_aggregate_silver`), while houses and belt apartments use explicitly lower-confidence aggregate/factor routes. None of the diagnostics described here claim transaction-level market accuracy.
+I founded and built the product, setting its scope and owning the React client, Express API, FastAPI inference, data pipelines, and deployment. This public repository shares architecture decisions and runnable examples of the system’s safeguards.
 
----
+[Open Khoone](https://khoone.de/) · [Decisions and tradeoffs](#decisions-and-tradeoffs) · [Run the samples](#inspect-the-proof)
 
-## System at a Glance
+**Coverage includes Berlin and roughly 10–15 km of the Brandenburg commuter belt.** For supported Berlin apartments, the model learns from synthetic property rows anchored to official aggregate reports. Houses and belt apartments use lower-confidence routes based on aggregate data and valuation factors. The available evidence supports engineering and segment-level comparisons. Case-level market accuracy remains unmeasured.
+
+## How the system answers a request
 
 ```mermaid
 flowchart LR
-    Web["Web Client (React + TypeScript)"] --> API["Application API (Express + TypeScript)"]
-    Mobile["Mobile Client (TypeScript + Capacitor)"] --> API
-    API --> PG["PostgreSQL (Users, History, Replay Ledger)"]
-    API --> PDF["Deterministic PDF Renderer"]
-    API --> ML["ML Serving API (FastAPI + Python)"]
-    ML --> Contract["Shared Feature Contract"]
-    ML --> Guard["Runtime Licence Load Guard"]
-    ML --> Art["Versioned Model Artifact + Calibrated Intervals"]
-    Pipe["Offline ETL & Training Pipeline"] --> RowGuard["Role-Scoped Row Access Guard"]
-    Pipe --> Contract
-    Pipe --> Guard
-    Pipe --> Art
+    C["Web / mobile client"] --> A["Express API"]
+    A --> M["FastAPI inference"]
+    A -->|save / replay| D["PostgreSQL: history / replay"]
+    A -->|issue report| P["PDF from valuation snapshot"]
+    M --> R["Route: Berlin flat / belt flat / house"]
+    R --> V["Price + interval + coverage + warnings + provenance"]
+    V --> A
+    A -->|respond| C
+    O["Offline data / training"] --> G["Role and licence gates"]
+    G --> F["Versioned artifacts / reference data"]
+    F --> M
 ```
 
-### Key Architectural Constraints & Responses
+The API passes the same valuation response to the client and the report generator. The client displays the price and confidence from that response. [System architecture](docs/01-system-architecture.md) details request handling, replay, routing, and PDF issuance.
 
-| Domain | Hard Constraint | Architectural Response |
-|---|---|---|
-| **ML Integrity** | Leakage happens across 5 surfaces (model fit, encoder vocab, outcome priors, hyperparameter search, conformal calibration) — not just `model.fit()`. | A purpose-whitelisted `RoleRows` accessor that refuses to unwrap rows unless the caller declares a permitted purpose (`samples/row_access_guard/`). |
-| **Train/Serve Parity** | Training pipelines and serving APIs quietly drift on aliases, missing booleans, and unknown categories. | A neutral `feature_contract` module imported by both layers without circular internals; unknown categories stay `"unknown"` and missing booleans stay `None`/`NaN` (`samples/feature_contract/`). |
-| **Spatial Generalization** | Tree splits on discrete neighbourhood IDs (`Ortsteil`) caused sharp price cliffs across adjacent streets and failed on unseen neighbourhoods. | Experimental spatial architecture validated in bounded `leave-Ortsteil-out` diagnostics: removing discrete neighbourhood/coordinate tree splits in favour of a train-fitted smooth coordinate RBF basis plus a continuous `log(land_value)` residual (tracked for production integration after missing-input and multi-year coverage). |
-| **Data Licensing & GDPR** | German public-sector datasets mix `DL-DE-ZERO-2.0`, `DL-DE-BY-2.0`, `CC BY 4.0`, `ODbL 1.0`, and non-commercial/unclear terms; third-party addresses are personal data. | A runtime `LoadGuard` enforces registry clearance before any file opens (`samples/licence_guard/`). The identity-free prediction ledger purges exact replay inputs after 30 days, retains coarsened inputs for 180 days, and keeps non-reversible SHA-256 fingerprints. |
-| **Serving Footprint** | Geospatial enrichment + ML inference had to fit inside a **512 MiB** container budget without degrading answers. | Columnar address snapshots, compact polygon indices, single active land-value vintage, and excluding training-only ML libraries (`optuna`, `catboost`, `shap`) from the serving import graph. |
-| **Client Reliability** | Async address lookups, map taps, and form edits caused out-of-order overwrites and mismatched price cards. | Single-writer client input state (one reducer discarding stale async writes) verified by deterministic multi-step Playwright journeys asserting outbound wire payloads against rendered UI. |
+## Decisions and tradeoffs
 
----
+- **Evidence before a headline.** A random-split score on synthetic rows could mislead a product decision. I assigned row roles before fitting and restricted the five fitting surfaces and final scoring by purpose. That requires explicit row access throughout the pipeline. See the [evidence design](docs/02-ml-evidence-and-safety.md) and runnable [row-access refusals](samples/row_access_guard/).
+- **Routes matched to evidence.** The system maintains separate valuation routes so each can use the evidence available for its market. That adds maintenance work and lets each answer show which route it took, its coverage, and any warnings. See [route responsibilities](docs/01-system-architecture.md#core-layer-responsibilities).
+- **One feature contract.** Training and serving can disagree on aliases, missing booleans, and unknown categories. A shared normalization boundary preserves missing values and marks unseen categories as unknown. Some inputs therefore degrade explicitly. Try the [parity cases](samples/feature_contract/).
+- **Licence and privacy gates.** A load guard checks each source’s commercial-use, attribution, and share-alike terms. A query may concern a third-party address, so exact replay inputs expire after 30 days. Coarsened history has a 180-day retention path. Read the [data and privacy design](docs/03-data-licensing-gdpr.md) and [load-guard refusals](samples/licence_guard/).
+- **Small runtime, consistent screen.** Compact serving snapshots and a slim inference import path move work to build time. A single client input reducer drops stale lookups. Multi-step tests compare the request the app sends with the valuation it displays. See [serving design](docs/01-system-architecture.md#architectural-decision-records) and [verification approach](docs/04-delivery-governance.md#frontend-verification-journeys-not-single-clicks).
 
-## Architecture Documents
+The [smooth spatial basis](docs/02-ml-evidence-and-safety.md#adr-05-replacing-discrete-neighbourhood-tree-splits-with-a-smooth-spatial-basis-experimental-candidate) remains an experimental candidate. Production integration awaits missing-input and multi-year coverage work.
 
-1. **[01 — System Architecture](docs/01-system-architecture.md)**: Runtime topology, request/replay flow, route separation (apartments vs houses/belt), deterministic PDF issuance, and the 512 MiB memory architecture.
-2. **[02 — ML Evidence Discipline & Spatial Design](docs/02-ml-evidence-and-safety.md)**: Evidence tiers, five-surface leakage prevention, fail-closed serving, conformal intervals, and the smooth spatial basis experiment.
-3. **[03 — Data Licensing, Provenance & GDPR](docs/03-data-licensing-gdpr.md)**: Machine-enforced licence gating, ODbL derived-database boundary, attribution automation, and tiered-retention prediction replay.
-4. **[04 — Delivery & Verification Governance](docs/04-delivery-governance.md)**: Independent builder/verifier separation, pre-registered evaluation gates, regression-test-per-fix vs recurrence guardrails, and journey-based E2E testing.
+## Inspect the proof
 
----
-
-## Runnable Governance Samples
-
-Every sample is self-contained, uses only tiny in-memory synthetic fixtures, and runs in under a second:
+The three [`samples/`](samples/) modules use tiny synthetic fixtures to demonstrate row, feature, and licence contracts. Run them from the repository root:
 
 ```bash
 python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows:     .venv\Scripts\activate
-pip install -r requirements-dev.txt
-pytest -v
+# Activate .venv for your shell, then:
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
-| Sample | What It Proves |
-|---|---|
-| [`samples/row_access_guard/`](samples/row_access_guard/) | Whitelist purpose matrix across all 5 fitting surfaces, immutable name-mangled row protection, evaluation-only column refusal, and exact ordered-ID comparison checks. |
-| [`samples/feature_contract/`](samples/feature_contract/) | Neutral cross-layer schema normalization, fail-closed unknown category handling, missing-vs-false boolean separation, and strict training/serving parity assertions. |
-| [`samples/licence_guard/`](samples/licence_guard/) | Path-normalized, fail-closed three-state runtime load gate (`allowed`, `permanently refused`, `refused unless owned & unexpired violation`), strict `require()` vs degradable `check()`, and refusal observability. |
-
----
-
-## License
+Start with a denied evaluation-row access in [row-access tests](samples/row_access_guard/test_row_access_guard.py), an unknown category and missing boolean in [feature-contract tests](samples/feature_contract/test_feature_contract.py), and a non-commercial or unregistered source refusal in [licence-guard tests](samples/licence_guard/test_licence_guard.py). The [delivery notes](docs/04-delivery-governance.md) explain how the private product separates implementation, independent verification, and evidence gates.
 
 Released under the [MIT License](LICENSE).
